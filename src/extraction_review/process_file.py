@@ -23,6 +23,88 @@ from .config import (
 
 logger = logging.getLogger(__name__)
 
+# Supported file formats with Russian descriptions
+SUPPORTED_FORMATS = {
+    # Documents
+    ".pdf": "PDF документы",
+    ".doc": "Microsoft Word (старый формат)",
+    ".docx": "Microsoft Word",
+    ".rtf": "Rich Text Format",
+    ".odt": "OpenDocument Text",
+    ".txt": "Текстовые файлы",
+    # Images
+    ".jpg": "Изображения JPEG",
+    ".jpeg": "Изображения JPEG",
+    ".png": "Изображения PNG",
+    ".tiff": "Изображения TIFF",
+    ".tif": "Изображения TIFF",
+    ".bmp": "Изображения BMP",
+    ".gif": "Изображения GIF",
+    ".webp": "Изображения WebP",
+    # Spreadsheets
+    ".xlsx": "Microsoft Excel",
+    ".xls": "Microsoft Excel (старый формат)",
+    ".csv": "CSV таблицы",
+    # Presentations
+    ".pptx": "Microsoft PowerPoint",
+    ".ppt": "Microsoft PowerPoint (старый формат)",
+    # Web
+    ".html": "HTML страницы",
+    ".htm": "HTML страницы",
+    # Other
+    ".md": "Markdown",
+    ".json": "JSON файлы",
+    ".xml": "XML файлы",
+}
+
+
+class FileFormatError(Exception):
+    """Error for unsupported file formats."""
+
+    def __init__(self, filename: str, extension: str):
+        self.filename = filename
+        self.extension = extension
+        supported_list = ", ".join(sorted(SUPPORTED_FORMATS.keys()))
+        super().__init__(
+            f"Формат файла '{extension}' не поддерживается.\n"
+            f"Файл: {filename}\n"
+            f"Поддерживаемые форматы: {supported_list}"
+        )
+
+
+def validate_file_format(filename: str) -> str | None:
+    """
+    Validate file format and return friendly error message if unsupported.
+    Returns None if format is supported.
+    """
+    if not filename:
+        return "Имя файла не указано"
+
+    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+    if not ext:
+        return f"Файл '{filename}' не имеет расширения. Укажите формат файла."
+
+    if ext not in SUPPORTED_FORMATS:
+        supported = "\n".join(
+            f"  • {ext}: {desc}" for ext, desc in sorted(SUPPORTED_FORMATS.items())
+        )
+        return (
+            f"❌ Формат '{ext}' не поддерживается\n"
+            f"Файл: {filename}\n\n"
+            f"✅ Поддерживаемые форматы:\n{supported}"
+        )
+
+    return None
+
+
+def get_format_description(filename: str) -> str:
+    """Get human-readable format description for a file."""
+    if not filename or "." not in filename:
+        return "Неизвестный формат"
+    ext = "." + filename.rsplit(".", 1)[-1].lower()
+    return SUPPORTED_FORMATS.get(ext, f"Формат {ext}")
+
 
 def compute_content_hash(text: str) -> str:
     """Compute hash of text content for duplicate detection."""
@@ -107,8 +189,15 @@ class ProcessFileWorkflow(Workflow):
         file_metadata = files.items[0]
         filename = file_metadata.name
 
+        # Validate file format
+        format_error = validate_file_format(filename)
+        if format_error:
+            ctx.write_event_to_stream(Status(level="error", message=format_error))
+            raise FileFormatError(filename, filename.rsplit(".", 1)[-1] if "." in filename else "")
+
+        format_desc = get_format_description(filename)
         ctx.write_event_to_stream(
-            Status(level="info", message=f"Analyzing document structure: {filename}")
+            Status(level="info", message=f"📄 Обработка: {filename} ({format_desc})")
         )
 
         # Convert categories to API format
@@ -371,13 +460,22 @@ class BatchProcessWorkflow(Workflow):
                 filter=Filter(file_ids=[file_id])
             )
             metadata = files.items[0]
+            filename = metadata.name
+
+            # Validate file format
+            format_error = validate_file_format(filename)
+            if format_error:
+                ctx.write_event_to_stream(Status(level="error", message=format_error))
+                continue  # Skip unsupported files in batch mode
+
             file_metadata[file_id] = {
-                "name": metadata.name,
+                "name": filename,
                 "external_id": metadata.external_file_id,
             }
 
+            format_desc = get_format_description(filename)
             ctx.write_event_to_stream(
-                Status(level="info", message=f"Разделение: {metadata.name}")
+                Status(level="info", message=f"📄 Разделение: {filename} ({format_desc})")
             )
 
             # Split file
@@ -409,12 +507,28 @@ class BatchProcessWorkflow(Workflow):
             state.file_metadata = file_metadata
             state.all_segments = all_segments
 
-        ctx.write_event_to_stream(
-            Status(
-                level="info",
-                message=f"Найдено {len(all_segments)} документов в {len(file_ids)} файлах",
+        if not file_metadata:
+            ctx.write_event_to_stream(
+                Status(
+                    level="error",
+                    message="❌ Ни один файл не прошёл валидацию формата. Проверьте форматы файлов.",
+                )
             )
-        )
+        elif not all_segments:
+            ctx.write_event_to_stream(
+                Status(
+                    level="warning",
+                    message="⚠️ Документы загружены, но не найдено разделов для обработки.",
+                )
+            )
+        else:
+            processed_count = len(file_metadata)
+            ctx.write_event_to_stream(
+                Status(
+                    level="info",
+                    message=f"✅ Найдено {len(all_segments)} документов в {processed_count} файлах",
+                )
+            )
 
         return BatchSplitCompleteEvent()
 
