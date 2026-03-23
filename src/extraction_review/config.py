@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # The name of the collection to use for storing extracted data.
 # When developing locally, this will use the _public collection (shared within the project),
 # otherwise agent data is isolated to each agent.
-EXTRACTED_DATA_COLLECTION: str = "extraction-review"
+EXTRACTED_DATA_COLLECTION: str = "legal-documents"
 
 
 class ExtractSettings(BaseModel):
@@ -50,7 +50,7 @@ class SplitCategory(BaseModel):
 class SplittingStrategy(BaseModel):
     """Strategy for document splitting"""
 
-    allow_uncategorized: bool = False
+    allow_uncategorized: Literal["include", "forbid", "omit"] = "include"
 
 
 class SplitSettings(BaseModel):

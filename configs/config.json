@@ -3,25 +3,49 @@
     "json_schema": {
       "type": "object",
       "properties": {
-        "document_type": {
-          "type": "string",
-          "description": "An overarching category for the type of document (e.g. invoice, purchase order, etc.)"
+        "document_title": {
+          "type": ["string", "null"],
+          "description": "Official title or name of the legal document"
+        },
+        "document_date": {
+          "type": ["string", "null"],
+          "description": "Date when the document was created or signed (ISO format preferred)"
+        },
+        "parties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "description": "Name of the party" },
+              "role": { "type": ["string", "null"], "description": "Role in the document (e.g., plaintiff, defendant, lessor)" }
+            },
+            "required": ["name", "role"]
+          },
+          "description": "List of parties involved in the legal document"
         },
         "summary": {
           "type": "string",
-          "description": "A 2-3 sentence summary describing the content of the document"
+          "description": "Brief summary of the document's main purpose and content"
         },
-        "key_points": {
+        "key_terms": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "A list of key points or insights from the document"
+          "description": "Important legal terms, conditions, or obligations mentioned"
+        },
+        "effective_date": {
+          "type": ["string", "null"],
+          "description": "Date when the agreement or document becomes effective"
+        },
+        "expiration_date": {
+          "type": ["string", "null"],
+          "description": "Date when the agreement expires, if applicable"
         }
       },
-      "required": ["document_type", "summary", "key_points"]
+      "required": ["document_title", "document_date", "parties", "summary", "key_terms", "effective_date", "expiration_date"]
     },
     "settings": {
       "extraction_mode": "PREMIUM",
-      "system_prompt": null,
+      "system_prompt": "Extract key legal information from this document. Focus on identifying parties, dates, and important terms.",
       "citation_bbox": true,
       "use_reasoning": false,
       "cite_sources": true,
@@ -29,8 +53,21 @@
     }
   },
   "split": {
-    "categories": [],
-    "settings": {}
+    "categories": [
+      {
+        "name": "contract",
+        "description": "Legal agreements between parties outlining terms, conditions, obligations, rights, and signatures. Includes employment contracts, service agreements, NDAs, partnership agreements."
+      },
+      {
+        "name": "court_document",
+        "description": "Documents filed with or issued by courts. Includes complaints, motions, judgments, orders, subpoenas, and legal filings."
+      }
+    ],
+    "settings": {
+      "splitting_strategy": {
+        "allow_uncategorized": "include"
+      }
+    }
   },
   "classify": {
     "rules": [],

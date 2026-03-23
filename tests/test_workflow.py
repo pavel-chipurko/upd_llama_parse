@@ -44,7 +44,7 @@ async def test_process_file_workflow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("LLAMA_CLOUD_API_KEY", "fake-api-key")
-    # load a file to the mock LlamaCloud server and retrieve its file id (modify if you don't have any files to load as input)
+    # load a file to the mock LlamaCloud server and retrieve its file id
     if fake is not None:
         file_id = fake.files.preload(path="tests/files/test.pdf")
     else:
@@ -52,15 +52,18 @@ async def test_process_file_workflow(
             "Skipping test because it cannot be mocked. Set `FAKE_LLAMA_CLOUD=true` in your environment to enable this test..."
         )
         return
-    try:
-        result = await process_file_workflow.run(start_event=FileEvent(file_id=file_id))
-    except Exception:
-        result = None
+
+    result = await process_file_workflow.run(start_event=FileEvent(file_id=file_id))
+
+    # Result is a list of processed document segments
     assert result is not None
-    # all generated agent data IDs are alphanumeric strings with 7 characters
-    # the following assert statements ensure that that is the case
-    assert isinstance(result, str)
-    assert len(result) == 7
+    assert isinstance(result, list)
+    # Each segment should have required fields
+    for segment in result:
+        assert "segment_index" in segment
+        assert "category" in segment
+        assert "pages" in segment
+        assert "markdown_content" in segment
 
 
 # </adapt>
