@@ -186,6 +186,11 @@ class ProcessFileWorkflow(Workflow):
 
         # Get file metadata
         files = await llama_cloud_client.files.query(filter=Filter(file_ids=[file_id]))
+        if not files.items:
+            error_msg = f"❌ Файл не найден в LlamaCloud: {file_id}"
+            ctx.write_event_to_stream(Status(level="error", message=error_msg))
+            raise ValueError(error_msg)
+
         file_metadata = files.items[0]
         filename = file_metadata.name
 
@@ -459,6 +464,12 @@ class BatchProcessWorkflow(Workflow):
             files = await llama_cloud_client.files.query(
                 filter=Filter(file_ids=[file_id])
             )
+            if not files.items:
+                ctx.write_event_to_stream(
+                    Status(level="error", message=f"❌ Файл не найден: {file_id}")
+                )
+                continue
+
             metadata = files.items[0]
             filename = metadata.name
 
