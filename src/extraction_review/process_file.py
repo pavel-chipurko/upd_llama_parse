@@ -1,3 +1,4 @@
+import hashlib
 import logging
 from typing import Annotated, Any, Literal
 
@@ -23,11 +24,23 @@ from .config import (
 logger = logging.getLogger(__name__)
 
 
+def compute_content_hash(text: str) -> str:
+    """Compute hash of text content for duplicate detection."""
+    normalized = " ".join(text.lower().split())
+    return hashlib.sha256(normalized.encode()).hexdigest()[:16]
+
+
 class FileEvent(StartEvent):
     """Input event with uploaded file for processing."""
 
     file_id: str
     file_hash: str | None = None
+
+
+class BatchFileEvent(StartEvent):
+    """Input event for processing multiple files with merge/dedup support."""
+
+    file_ids: list[str]
 
 
 class Status(Event):
@@ -299,4 +312,282 @@ class ProcessFileWorkflow(Workflow):
         return StopEvent(result=processed_results)
 
 
+class BatchProcessingState(BaseModel):
+    """State for batch document processing."""
+
+    file_ids: list[str] = []
+    file_metadata: dict[str, dict[str, Any]] = {}
+    all_segments: list[dict[str, Any]] = []
+    content_hashes: dict[str, str] = {}  # hash -> segment_id for dedup
+    merged_documents: list[dict[str, Any]] = []
+
+
+class BatchSplitCompleteEvent(Event):
+    """Triggered after all files are split."""
+
+    pass
+
+
+class BatchProcessWorkflow(Workflow):
+    """Process multiple legal documents with duplicate detection and merging."""
+
+    @step()
+    async def split_all_files(
+        self,
+        event: BatchFileEvent,
+        ctx: Context[BatchProcessingState],
+        llama_cloud_client: Annotated[
+            AsyncLlamaCloud, Resource(get_llama_cloud_client)
+        ],
+        split_config: Annotated[
+            SplitConfig,
+            ResourceConfig(
+                config_file="configs/config.json",
+                path_selector="split",
+                label="Document Splitting",
+                description="Categories for splitting documents by legal document type",
+            ),
+        ],
+    ) -> BatchSplitCompleteEvent:
+        """Split all input files into segments."""
+        file_ids = event.file_ids
+        logger.info(f"Batch processing {len(file_ids)} files")
+
+        ctx.write_event_to_stream(
+            Status(level="info", message=f"Анализ {len(file_ids)} файлов...")
+        )
+
+        categories = [
+            SplitCategoryParam(name=cat.name, description=cat.description)
+            for cat in split_config.categories
+        ]
+
+        all_segments = []
+        file_metadata = {}
+
+        for file_id in file_ids:
+            # Get file metadata
+            files = await llama_cloud_client.files.query(
+                filter=Filter(file_ids=[file_id])
+            )
+            metadata = files.items[0]
+            file_metadata[file_id] = {
+                "name": metadata.name,
+                "external_id": metadata.external_file_id,
+            }
+
+            ctx.write_event_to_stream(
+                Status(level="info", message=f"Разделение: {metadata.name}")
+            )
+
+            # Split file
+            split_job = await llama_cloud_client.beta.split.create(
+                categories=categories,
+                document_input={"type": "file_id", "value": file_id},
+                splitting_strategy=split_config.settings.splitting_strategy.model_dump(),
+                project_id=project_id,
+            )
+
+            completed = await llama_cloud_client.beta.split.wait_for_completion(
+                split_job.id, polling_interval=1.0
+            )
+
+            segments = completed.result.segments if completed.result else []
+            for seg in segments:
+                if seg.category != "uncategorized" and seg.pages:
+                    all_segments.append(
+                        {
+                            "file_id": file_id,
+                            "filename": metadata.name,
+                            "category": seg.category,
+                            "pages": seg.pages,
+                        }
+                    )
+
+        async with ctx.store.edit_state() as state:
+            state.file_ids = file_ids
+            state.file_metadata = file_metadata
+            state.all_segments = all_segments
+
+        ctx.write_event_to_stream(
+            Status(
+                level="info",
+                message=f"Найдено {len(all_segments)} документов в {len(file_ids)} файлах",
+            )
+        )
+
+        return BatchSplitCompleteEvent()
+
+    @step()
+    async def process_and_deduplicate(
+        self,
+        event: BatchSplitCompleteEvent,
+        ctx: Context[BatchProcessingState],
+        llama_cloud_client: Annotated[
+            AsyncLlamaCloud, Resource(get_llama_cloud_client)
+        ],
+        parse_config: Annotated[
+            ParseConfig,
+            ResourceConfig(
+                config_file="configs/config.json",
+                path_selector="parse",
+                label="Text Parsing",
+                description="Settings for extracting text from documents",
+            ),
+        ],
+        extract_config: Annotated[
+            ExtractConfig,
+            ResourceConfig(
+                config_file="configs/config.json",
+                path_selector="extract",
+                label="Data Extraction",
+                description="Schema and settings for extracting structured legal data",
+            ),
+        ],
+    ) -> StopEvent:
+        """Process segments with duplicate detection."""
+        state = await ctx.store.get_state()
+        segments = state.all_segments
+
+        content_hashes: dict[str, dict[str, Any]] = {}
+        merged_documents = []
+        duplicates_found = 0
+
+        for idx, segment in enumerate(segments):
+            file_id = segment["file_id"]
+            filename = segment["filename"]
+            category = segment["category"]
+            pages = segment["pages"]
+
+            ctx.write_event_to_stream(
+                Status(
+                    level="info",
+                    message=f"Обработка {category} из {filename} (стр. {pages[0]}-{pages[-1]})",
+                )
+            )
+
+            # Parse segment
+            page_range = ",".join(str(p) for p in pages)
+            parse_job = await llama_cloud_client.parsing.create(
+                file_id=file_id,
+                tier=parse_config.settings.tier,
+                version=parse_config.settings.version,
+                page_ranges={"target_pages": page_range},
+                project_id=project_id,
+            )
+
+            await llama_cloud_client.parsing.wait_for_completion(parse_job.id)
+            parse_result = await llama_cloud_client.parsing.get(
+                parse_job.id, expand=["markdown"]
+            )
+
+            markdown_content = ""
+            if parse_result.markdown:
+                markdown_content = "\n\n".join(
+                    page.markdown
+                    for page in parse_result.markdown.pages
+                    if hasattr(page, "markdown") and page.markdown
+                )
+
+            # Check for duplicates using content hash
+            content_hash = compute_content_hash(markdown_content)
+
+            if content_hash in content_hashes:
+                duplicates_found += 1
+                existing = content_hashes[content_hash]
+                ctx.write_event_to_stream(
+                    Status(
+                        level="warning",
+                        message=f"Дубликат: {filename} стр.{pages[0]} = {existing['source_file']} стр.{existing['pages'][0]}",
+                    )
+                )
+                continue
+
+            # Extract structured data
+            extract_job = await llama_cloud_client.extraction.run(
+                config=ExtractConfigParam(
+                    **extract_config.settings.model_dump(),
+                    page_range=page_range,
+                ),
+                data_schema=extract_config.json_schema,
+                file_id=file_id,
+                project_id=project_id,
+            )
+
+            await llama_cloud_client.extraction.jobs.wait_for_completion(extract_job.id)
+            extract_result = await llama_cloud_client.extraction.jobs.get_result(
+                extract_job.id
+            )
+            extract_run = await llama_cloud_client.extraction.runs.get(
+                run_id=extract_result.run_id
+            )
+
+            schema_class = get_extraction_schema(
+                extract_config.json_schema,
+                discriminator_field="document_category",
+                discriminator_value=category,
+            )
+
+            extracted_data = None
+            try:
+                extracted_data = ExtractedData.from_extraction_result(
+                    result=extract_run,
+                    schema=schema_class,
+                    file_name=f"{filename}_seg{idx}_{category}",
+                    file_id=file_id,
+                    file_hash=content_hash,
+                )
+            except InvalidExtractionData as e:
+                logger.warning(f"Validation failed for segment {idx}: {e}")
+                extracted_data = e.invalid_item
+
+            document = {
+                "segment_index": idx,
+                "source_file": filename,
+                "source_file_id": file_id,
+                "category": category,
+                "pages": pages,
+                "content_hash": content_hash,
+                "markdown_content": markdown_content,
+                "extracted_data": (
+                    extracted_data.model_dump() if extracted_data else None
+                ),
+            }
+
+            content_hashes[content_hash] = document
+            merged_documents.append(document)
+
+            # Save to agent data
+            if extracted_data:
+                await llama_cloud_client.beta.agent_data.agent_data(
+                    data=extracted_data.model_dump(),
+                    deployment_name=agent_name or "_public",
+                    collection=EXTRACTED_DATA_COLLECTION,
+                )
+
+            ctx.write_event_to_stream(
+                SegmentProcessedEvent(
+                    segment_index=idx,
+                    category=category,
+                    pages=pages,
+                    markdown_content=markdown_content,
+                    extracted_data=(
+                        extracted_data.model_dump() if extracted_data else None
+                    ),
+                )
+            )
+
+        async with ctx.store.edit_state() as state:
+            state.merged_documents = merged_documents
+
+        summary = f"Обработано {len(merged_documents)} уникальных документов"
+        if duplicates_found > 0:
+            summary += f", удалено {duplicates_found} дубликатов"
+
+        ctx.write_event_to_stream(Status(level="info", message=summary))
+
+        return StopEvent(result=merged_documents)
+
+
 workflow = ProcessFileWorkflow(timeout=None)
+batch_workflow = BatchProcessWorkflow(timeout=None)

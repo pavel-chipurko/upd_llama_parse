@@ -24,7 +24,8 @@ from extraction_review.clients import fake
 from extraction_review.config import EXTRACTED_DATA_COLLECTION
 from extraction_review.metadata_workflow import MetadataResponse
 from extraction_review.metadata_workflow import workflow as metadata_workflow
-from extraction_review.process_file import FileEvent
+from extraction_review.process_file import BatchFileEvent, FileEvent
+from extraction_review.process_file import batch_workflow as batch_process_workflow
 from extraction_review.process_file import workflow as process_file_workflow
 from workflows.events import StartEvent
 
@@ -76,6 +77,33 @@ async def test_metadata_workflow() -> None:
     assert isinstance(result, MetadataResponse)
     assert result.extracted_data_collection == EXTRACTED_DATA_COLLECTION
     assert result.json_schema == get_extraction_schema()
+
+
+@pytest.mark.asyncio
+async def test_batch_process_workflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test batch processing with multiple files and duplicate detection."""
+    monkeypatch.setenv("LLAMA_CLOUD_API_KEY", "fake-api-key")
+
+    if fake is None:
+        warnings.warn("Skipping test - set FAKE_LLAMA_CLOUD=true to enable")
+        return
+
+    # Load same file twice to test duplicate detection
+    file_id_1 = fake.files.preload(path="tests/files/test.pdf")
+    file_id_2 = fake.files.preload(path="tests/files/test.pdf")
+
+    result = await batch_process_workflow.run(
+        start_event=BatchFileEvent(file_ids=[file_id_1, file_id_2])
+    )
+
+    assert result is not None
+    assert isinstance(result, list)
+    for doc in result:
+        assert "source_file" in doc
+        assert "category" in doc
+        assert "content_hash" in doc
 
 
 # </adapt>
