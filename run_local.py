@@ -45,7 +45,7 @@ from extraction_review.process_file import (
 )
 
 
-async def upload_file(file_path: Path) -> str:
+async def upload_file(file_path: Path, max_retries: int = 3) -> str:
     """Загружает файл в LlamaCloud и возвращает file_id."""
     # Validate format before upload
     format_error = validate_file_format(file_path.name)
@@ -53,18 +53,31 @@ async def upload_file(file_path: Path) -> str:
         print(f"\n{format_error}")
         raise FileFormatError(file_path.name, file_path.suffix)
 
+    # Check file size
+    file_size_mb = file_path.stat().st_size / (1024 * 1024)
+    print(f"📤 Загрузка: {file_path.name} ({file_size_mb:.1f} MB)")
+
     client = get_llama_cloud_client()
-    print(f"📤 Загрузка: {file_path.name}")
 
-    with open(file_path, "rb") as f:
-        file_obj = await client.files.create(
-            file=f,
-            purpose="split",
-            external_file_id=file_path.name,
-        )
+    for attempt in range(max_retries):
+        try:
+            with open(file_path, "rb") as f:
+                file_obj = await client.files.create(
+                    file=f,
+                    purpose="split",
+                    external_file_id=file_path.name,
+                )
+            print(f"✅ Загружен: {file_obj.id}")
+            return file_obj.id
+        except Exception as e:
+            if "timeout" in str(e).lower() and attempt < max_retries - 1:
+                wait_time = (attempt + 1) * 5
+                print(f"⏳ Таймаут, повтор через {wait_time} сек... (попытка {attempt + 2}/{max_retries})")
+                await asyncio.sleep(wait_time)
+            else:
+                raise
 
-    print(f"✅ Загружен: {file_obj.id}")
-    return file_obj.id
+    raise RuntimeError(f"Не удалось загрузить файл после {max_retries} попыток")
 
 
 async def process_single_file(file_path: Path) -> None:
@@ -185,11 +198,27 @@ async def main() -> None:
         print(f"\n❌ {e}")
         sys.exit(1)
     except Exception as e:
+        error_msg = str(e).lower()
         print(f"\n❌ Ошибка при обработке: {e}")
-        print("\nПроверьте:")
-        print("  • Правильность API ключа")
-        print("  • Подключение к интернету")
-        print("  • Формат файла")
+
+        if "timeout" in error_msg:
+            print("\n💡 Совет: Таймаут при загрузке. Попробуйте:")
+            print("  • Загрузить файлы меньшего размера")
+            print("  • Проверить скорость интернета")
+            print("  • Повторить попытку позже")
+        elif "api" in error_msg or "key" in error_msg or "401" in error_msg:
+            print("\n💡 Совет: Проблема с API ключом. Проверьте:")
+            print("  • Правильность ключа в файле .env")
+            print("  • Активность ключа на cloud.llamaindex.ai")
+        elif "404" in error_msg:
+            print("\n💡 Совет: Ресурс не найден. Проверьте:")
+            print("  • Файл успешно загружен")
+            print("  • Правильность file_id")
+        else:
+            print("\nПроверьте:")
+            print("  • Правильность API ключа")
+            print("  • Подключение к интернету")
+            print("  • Формат файла")
         sys.exit(1)
 
 

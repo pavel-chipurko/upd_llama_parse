@@ -26,4 +26,8 @@ else:
 
 def get_llama_cloud_client() -> AsyncLlamaCloud:
     """Cloud services connection for file storage and processing."""
-    return AsyncLlamaCloud(api_key=api_key, base_url=base_url)
+    return AsyncLlamaCloud(
+        api_key=api_key,
+        base_url=base_url,
+        timeout=300.0,  # 5 минут для больших файлов
+    )
