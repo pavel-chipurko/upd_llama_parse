@@ -5,47 +5,50 @@
       "properties": {
         "document_title": {
           "type": ["string", "null"],
-          "description": "Official title or name of the legal document"
+          "description": "Название документа (например: Договор купли-продажи, Доверенность, Исковое заявление)"
+        },
+        "document_number": {
+          "type": ["string", "null"],
+          "description": "Номер документа, регистрационный номер или номер дела"
         },
         "document_date": {
           "type": ["string", "null"],
-          "description": "Date when the document was created or signed (ISO format preferred)"
+          "description": "Дата составления или подписания документа"
         },
         "parties": {
           "type": "array",
           "items": {
             "type": "object",
             "properties": {
-              "name": { "type": "string", "description": "Name of the party" },
-              "role": { "type": ["string", "null"], "description": "Role in the document (e.g., plaintiff, defendant, lessor)" }
+              "name": { "type": "string", "description": "ФИО физического лица или наименование организации" },
+              "role": { "type": ["string", "null"], "description": "Роль в документе (истец, ответчик, продавец, покупатель, доверитель и т.д.)" },
+              "inn": { "type": ["string", "null"], "description": "ИНН (если указан)" },
+              "address": { "type": ["string", "null"], "description": "Адрес (если указан)" }
             },
-            "required": ["name", "role"]
+            "required": ["name", "role", "inn", "address"]
           },
-          "description": "List of parties involved in the legal document"
+          "description": "Список сторон документа"
         },
         "summary": {
           "type": "string",
-          "description": "Brief summary of the document's main purpose and content"
+          "description": "Краткое содержание документа на русском языке"
         },
         "key_terms": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Important legal terms, conditions, or obligations mentioned"
+          "description": "Ключевые условия, суммы, сроки, обязательства"
         },
-        "effective_date": {
-          "type": ["string", "null"],
-          "description": "Date when the agreement or document becomes effective"
-        },
-        "expiration_date": {
-          "type": ["string", "null"],
-          "description": "Date when the agreement expires, if applicable"
+        "signatures": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Список подписантов документа"
         }
       },
-      "required": ["document_title", "document_date", "parties", "summary", "key_terms", "effective_date", "expiration_date"]
+      "required": ["document_title", "document_number", "document_date", "parties", "summary", "key_terms", "signatures"]
     },
     "settings": {
       "extraction_mode": "PREMIUM",
-      "system_prompt": "Extract key legal information from this document. Focus on identifying parties, dates, and important terms.",
+      "system_prompt": "Извлеки ключевую информацию из этого юридического документа на русском языке. Обрати внимание на названия сторон, даты, суммы, номера документов и ключевые условия.",
       "citation_bbox": true,
       "use_reasoning": false,
       "cite_sources": true,
@@ -55,12 +58,12 @@
   "split": {
     "categories": [
       {
-        "name": "contract",
-        "description": "Legal agreements between parties outlining terms, conditions, obligations, rights, and signatures. Includes employment contracts, service agreements, NDAs, partnership agreements."
+        "name": "договор",
+        "description": "Договоры и соглашения: купли-продажи, аренды, подряда, оказания услуг, трудовые договоры, дополнительные соглашения, доверенности"
       },
       {
-        "name": "court_document",
-        "description": "Documents filed with or issued by courts. Includes complaints, motions, judgments, orders, subpoenas, and legal filings."
+        "name": "судебный_документ",
+        "description": "Судебные документы: исковые заявления, решения суда, определения, постановления, судебные приказы, заявления, справки, выписки, акты"
       }
     ],
     "settings": {
