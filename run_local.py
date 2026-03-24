@@ -109,9 +109,12 @@ async def process_single_file(file_path: Path) -> None:
     # Вывод результатов
     for doc in result:
         print(f"\n{'='*50}")
-        print(f"📑 {doc['category'].upper()} (страницы {doc['pages']})")
         if doc.get("extracted_data") and doc["extracted_data"].get("data"):
             data = doc["extracted_data"]["data"]
+            # Показываем точный тип документа (определён LLM)
+            doc_type = data.get("document_type", doc["category"])
+            print(f"📑 {doc_type}")
+            print(f"   Категория: {doc['category']} | Страницы: {doc['pages']}")
             if data.get("document_title"):
                 print(f"   Название: {data['document_title']}")
             if data.get("document_number"):
@@ -119,10 +122,20 @@ async def process_single_file(file_path: Path) -> None:
             if data.get("document_date"):
                 print(f"   Дата: {data['document_date']}")
             if data.get("parties"):
-                print(f"   Стороны: {len(data['parties'])} участников")
+                print(f"   Стороны ({len(data['parties'])}):")
+                for party in data["parties"][:3]:  # Показываем до 3 сторон
+                    role = party.get("role", "")
+                    name = party.get("name", "")
+                    print(f"      • {role}: {name}")
+                if len(data["parties"]) > 3:
+                    print(f"      ... и ещё {len(data['parties']) - 3}")
             if data.get("summary"):
-                summary = data["summary"][:100] + "..." if len(data["summary"]) > 100 else data["summary"]
+                summary = data["summary"][:150] + "..." if len(data["summary"]) > 150 else data["summary"]
                 print(f"   Содержание: {summary}")
+            if data.get("key_terms"):
+                print(f"   Ключевые условия: {', '.join(data['key_terms'][:3])}")
+        else:
+            print(f"📑 {doc['category'].upper()} (страницы {doc['pages']})")
 
 
 async def process_multiple_files(file_paths: list[Path]) -> None:
@@ -159,13 +172,23 @@ async def process_multiple_files(file_paths: list[Path]) -> None:
 
     for doc in result:
         print(f"\n{'='*50}")
-        print(f"📑 {doc['category'].upper()}")
-        print(f"   Файл: {doc['source_file']} (стр. {doc['pages']})")
-        print(f"   Хеш: {doc['content_hash']}")
         if doc.get("extracted_data") and doc["extracted_data"].get("data"):
             data = doc["extracted_data"]["data"]
+            doc_type = data.get("document_type", doc["category"])
+            print(f"📑 {doc_type}")
+            print(f"   Файл: {doc['source_file']} (стр. {doc['pages']})")
             if data.get("document_title"):
                 print(f"   Название: {data['document_title']}")
+            if data.get("document_date"):
+                print(f"   Дата: {data['document_date']}")
+            if data.get("parties"):
+                print(f"   Стороны: {len(data['parties'])}")
+            if data.get("summary"):
+                summary = data["summary"][:100] + "..." if len(data["summary"]) > 100 else data["summary"]
+                print(f"   Содержание: {summary}")
+        else:
+            print(f"📑 {doc['category'].upper()}")
+            print(f"   Файл: {doc['source_file']} (стр. {doc['pages']})")
 
 
 async def main() -> None:
