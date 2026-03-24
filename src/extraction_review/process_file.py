@@ -112,6 +112,107 @@ def compute_content_hash(text: str) -> str:
     return hashlib.sha256(normalized.encode()).hexdigest()[:16]
 
 
+def compute_document_fingerprint(extracted_data: dict[str, Any]) -> str:
+    """
+    Создаёт fingerprint документа для объединения разрозненных страниц.
+    Документы с одинаковым fingerprint считаются частями одного документа.
+    """
+    if not extracted_data:
+        return ""
+
+    parts = []
+
+    # Номер документа — главный идентификатор
+    doc_num = extracted_data.get("document_number", "")
+    if doc_num:
+        parts.append(f"num:{doc_num.strip().lower()}")
+
+    # Дата документа
+    doc_date = extracted_data.get("document_date", "")
+    if doc_date:
+        parts.append(f"date:{doc_date.strip()}")
+
+    # Стороны документа (сортируем для стабильности)
+    parties = extracted_data.get("parties", [])
+    if parties:
+        party_names = sorted(
+            p.get("name", "").strip().lower()
+            for p in parties
+            if p.get("name")
+        )
+        if party_names:
+            parts.append(f"parties:{','.join(party_names[:3])}")
+
+    return "|".join(parts) if parts else ""
+
+
+def merge_related_segments(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Объединяет сегменты, которые относятся к одному документу,
+    даже если их страницы идут не подряд.
+    """
+    if not segments:
+        return segments
+
+    # Группируем по fingerprint
+    fingerprint_groups: dict[str, list[dict[str, Any]]] = {}
+
+    for seg in segments:
+        extracted = seg.get("extracted_data", {}).get("data", {})
+        fp = compute_document_fingerprint(extracted)
+
+        # Пустой fingerprint = уникальный документ
+        if not fp:
+            fp = f"unique_{seg.get('segment_index', id(seg))}"
+
+        if fp not in fingerprint_groups:
+            fingerprint_groups[fp] = []
+        fingerprint_groups[fp].append(seg)
+
+    # Объединяем группы
+    merged = []
+    for fp, group in fingerprint_groups.items():
+        if len(group) == 1:
+            merged.append(group[0])
+        else:
+            # Объединяем несколько сегментов в один
+            merged_segment = merge_segment_group(group)
+            merged.append(merged_segment)
+
+    # Сортируем по первой странице
+    merged.sort(key=lambda s: min(s.get("pages", [0])))
+
+    return merged
+
+
+def merge_segment_group(group: list[dict[str, Any]]) -> dict[str, Any]:
+    """Объединяет группу сегментов в один документ."""
+    # Собираем все страницы и сортируем
+    all_pages = []
+    all_markdown = []
+
+    for seg in group:
+        all_pages.extend(seg.get("pages", []))
+        if seg.get("markdown_content"):
+            all_markdown.append(seg["markdown_content"])
+
+    all_pages = sorted(set(all_pages))
+
+    # Берём извлечённые данные из первого сегмента (обычно самого полного)
+    # Можно улучшить: объединять данные из всех сегментов
+    first_seg = group[0]
+    extracted_data = first_seg.get("extracted_data")
+
+    return {
+        "segment_index": first_seg.get("segment_index", 0),
+        "category": first_seg.get("category", ""),
+        "pages": all_pages,
+        "markdown_content": "\n\n---\n\n".join(all_markdown),
+        "extracted_data": extracted_data,
+        "merged_from": len(group),  # Показывает, что это объединённый сегмент
+    }
+
+
 class FileEvent(StartEvent):
     """Input event with uploaded file for processing."""
 
@@ -393,17 +494,29 @@ class ProcessFileWorkflow(Workflow):
                     collection=EXTRACTED_DATA_COLLECTION,
                 )
 
+        # Объединяем разрозненные страницы одного документа
+        merged_results = merge_related_segments(processed_results)
+
+        merged_count = sum(1 for r in merged_results if r.get("merged_from", 1) > 1)
+        if merged_count > 0:
+            ctx.write_event_to_stream(
+                Status(
+                    level="info",
+                    message=f"🔗 Объединено {merged_count} документов из разрозненных страниц",
+                )
+            )
+
         async with ctx.store.edit_state() as state:
-            state.processed_segments = processed_results
+            state.processed_segments = merged_results
 
         ctx.write_event_to_stream(
             Status(
                 level="info",
-                message=f"Completed processing {len(processed_results)} legal document sections",
+                message=f"Completed processing {len(merged_results)} legal document sections",
             )
         )
 
-        return StopEvent(result=processed_results)
+        return StopEvent(result=merged_results)
 
 
 class BatchProcessingState(BaseModel):

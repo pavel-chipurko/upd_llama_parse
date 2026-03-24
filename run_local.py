@@ -258,7 +258,11 @@ async def process_and_split_pdf(source_pdf: Path, output_dir: Path) -> None:
 
         pdf_path = output_dir / f"{base_name}.pdf"
         if extract_pdf_pages(source_pdf, pages, pdf_path):
-            print(f"✅ {pdf_path.name}")
+            merged_from = doc.get("merged_from", 1)
+            if merged_from > 1:
+                print(f"✅ {pdf_path.name} (🔗 объединено из {merged_from} частей)")
+            else:
+                print(f"✅ {pdf_path.name}")
             saved_count += 1
 
         if extracted_data:
