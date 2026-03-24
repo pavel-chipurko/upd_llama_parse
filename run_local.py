@@ -17,11 +17,25 @@
 """
 
 import asyncio
+import builtins
 import json
 import os
 import sys
 import uuid
 from pathlib import Path
+
+# --- ХАК ДЛЯ WINDOWS: Принудительный UTF-8 ---
+# Решает проблемы с кириллицей в именах файлов и путях
+_original_open = builtins.open
+
+
+def _patched_open(*args, **kwargs):
+    if "encoding" not in kwargs and (len(args) < 2 or "b" not in args[1]):
+        kwargs["encoding"] = "utf-8"
+    return _original_open(*args, **kwargs)
+
+
+builtins.open = _patched_open
 
 import fitz  # PyMuPDF
 from dotenv import load_dotenv
@@ -30,7 +44,8 @@ from PIL import Image
 load_dotenv()
 
 # --- Конфигурация ---
-OUTPUT_DIR = Path("output")  # Папка для результатов
+# Измените путь на нужную папку для сохранения результатов
+OUTPUT_DIR = Path(r"C:\Users\USER\Documents\test_pdf") if sys.platform == "win32" else Path("output")
 
 # Проверка API ключа
 if not os.getenv("LLAMA_CLOUD_API_KEY"):
